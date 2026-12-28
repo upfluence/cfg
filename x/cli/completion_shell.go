@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"slices"
@@ -37,7 +38,7 @@ func completionRequestArgs(args []string) ([]string, bool) {
 	return args[n:], true
 }
 
-// complete answers to the completion scripts, args are:
+// runCompletion answers to the completion scripts, args are:
 //   - the name of the shell
 //   - the command line, up to the cursor
 //   - bash only, the part of the last word replaced by the candidates
@@ -45,7 +46,7 @@ func completionRequestArgs(args []string) ([]string, bool) {
 //
 // The first line of the output is a colon followed by the directives given to
 // the script, the next ones are the candidates.
-func (a *App) complete(args []string) error {
+func (a *App) runCompletion(ctx context.Context, args []string) error {
 	if len(args) < 2 {
 		return errors.New("invalid completion request")
 	}
@@ -57,7 +58,7 @@ func (a *App) complete(args []string) error {
 	}
 
 	word := words[len(words)-1]
-	assign, c, err := complete(a.cmd, words[1:len(words)-1], word)
+	assign, c, err := a.complete(ctx, words[1:len(words)-1], word)
 
 	if err != nil {
 		return err

@@ -887,6 +887,16 @@ func TestDefaultProvider(t *testing.T) {
 	}
 }
 
+func TestIgnoreRequired(t *testing.T) {
+	var have struct {
+		Foo string `env:"FOO" required:"true"`
+	}
+
+	c := NewConfiguratorWithOptions(HonorRequired).WithOptions(IgnoreRequired)
+
+	require.NoError(t, c.Populate(context.Background(), &have))
+}
+
 func TestHonorRequired(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

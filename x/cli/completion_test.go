@@ -3,13 +3,16 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/upfluence/errors"
 
 	"github.com/upfluence/cfg/x/cli"
 	"github.com/upfluence/cfg/x/cli/output"
@@ -111,6 +114,7 @@ func executeCompletion(t *testing.T, cmd cli.Command, args ...string) string {
 		cli.WithName("test-app"),
 		cli.WithCommand(cmd),
 		cli.WithStdout(&b),
+		cli.WithStderr(io.Discard),
 		cli.WithArgs(append([]string{"__complete", "--help=true", "--"}, args...)),
 	).Execute(context.Background())
 
@@ -342,6 +346,329 @@ func TestCompleteRootWithoutSubCommands(t *testing.T) {
 		":\n--force:Skip the confirmation\n",
 		executeCompletion(t, completionLeaf(t), "zsh", "test-app --f"),
 	)
+}
+
+// describe suggests a value made of the given input.
+func describe(format string, args ...any) cli.CompleteFunc {
+	return func(_ context.Context, cctx cli.CommandContext, prefix string) (cli.Completion, error) {
+		// This must not be mixed with the candidates.
+		if _, err := io.WriteString(cctx.Stdout, "noise"); err != nil {
+			return cli.Completion{}, err //nolint:wrapcheck
+		}
+
+		cctx.Logger.Notice("noise")
+
+		return cli.Completion{
+			Candidates: []cli.Candidate{
+				{Value: prefix + fmt.Sprintf(format, args...)},
+				{Value: "!ignored"},
+			},
+			NoSpace: true,
+		}, nil
+	}
+}
+
+type stageConfig struct {
+	Stage string `flag:"s,stage"`
+	Env   string `flag:"env"`
+	Token string `flag:"token"   required:"true"`
+}
+
+func (c stageConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{
+		"stage": describe("[env=%s]", c.Env),
+		"env":   describe("[stage=%s]", c.Stage),
+	}
+}
+
+type appConfig struct {
+	App string `arg:"app"`
+}
+
+func (c *appConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{"app": describe("[app]")}
+}
+
+type udsConfig struct {
+	Env string `flag:"e,env"`
+}
+
+func (c udsConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{"env": describe("[uds]")}
+}
+
+// dynamicConfig embeds two structs with completions, none of them is promoted.
+type dynamicConfig struct {
+	stageConfig
+	appConfig
+
+	Uds      udsConfig     `flag:"uds"`
+	UserID   string        `flag:"userID"`
+	Duration time.Duration `flag:"duration"`
+}
+
+// overrideConfig hides the completion of a field of stageConfig.
+type overrideConfig struct {
+	stageConfig
+
+	Name string `arg:"name"`
+}
+
+func (c overrideConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{
+		"env":  describe("[override]"),
+		"name": describe("[name stage=%s]", c.Stage),
+		cli.PassthroughArgs: func(_ context.Context, cctx cli.CommandContext, _ string) (cli.Completion, error) {
+			return cli.Completion{
+				Candidates: []cli.Candidate{
+					{Value: strings.Join(append(cctx.Args, c.Env), ",")},
+				},
+			}, nil
+		},
+	}
+}
+
+// taggedConfig gets the method of an embedded struct with its own prefix.
+type taggedConfig struct {
+	udsConfig `flag:"tagged"`
+}
+
+func noRun[T any](t *testing.T) func(context.Context, cli.CommandContext, T) error {
+	t.Helper()
+
+	return func(context.Context, cli.CommandContext, T) error {
+		t.Error("command executed by the completion")
+
+		return nil
+	}
+}
+
+func dynamicCommand(t *testing.T) cli.Command {
+	t.Helper()
+
+	return cli.SubCommand{
+		Commands: map[string]cli.Command{
+			"link": cli.ArgumentCommand{
+				Variable: "app",
+				Command: cli.DefaultStaticCommand(
+					noRun[dynamicConfig](t),
+					cli.WithDefaultConfig(
+						dynamicConfig{stageConfig: stageConfig{Env: "development"}},
+					),
+				),
+			},
+			"override": cli.ArgumentCommand{
+				Variable: "name",
+				Command:  cli.DefaultStaticCommand(noRun[overrideConfig](t)),
+			},
+			"argument": cli.ArgumentCommand{
+				Variable: "app",
+				Complete: cli.CompleteValues("bar", "buz"),
+				Command:  cli.DefaultStaticCommand(noRun[appConfig](t)),
+			},
+			"output": output.WrapDefaultCommand(
+				output.DefaultStaticCommand(
+					func(context.Context, cli.CommandContext, stageConfig) (string, error) {
+						return "", nil
+					},
+				),
+			),
+			"tagged": cli.DefaultStaticCommand(noRun[taggedConfig](t)),
+		},
+	}
+}
+
+func TestCompleteDynamic(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		haveLine string
+		want     string
+	}{
+		{
+			name:     "flag with the default values of the command",
+			haveLine: "test-app link foo --stage st",
+			want:     ":nospace\nst[env=development]\n",
+		},
+		{
+			name:     "flag with the input already typed",
+			haveLine: "test-app --env staging link foo --stage st",
+			want:     ":nospace\nst[env=staging]\n",
+		},
+		{
+			name:     "flag alias",
+			haveLine: "test-app link -s st",
+			want:     ":nospace\nst[env=development]\n",
+		},
+		{
+			name:     "flag with equal",
+			haveLine: "test-app link --stage=st",
+			want:     ":nospace assign\nst[env=development]\n",
+		},
+		{
+			name:     "argument",
+			haveLine: "test-app link fo",
+			want:     ":nospace\nfo[app]\n",
+		},
+		{
+			name:     "nested flag",
+			haveLine: "test-app link --uds.env st",
+			want:     ":nospace\nst[uds]\n",
+		},
+		{
+			name:     "flag of an embedded struct with a prefix",
+			haveLine: "test-app tagged --tagged.e st",
+			want:     ":nospace\nst[uds]\n",
+		},
+		{
+			name:     "flag completed by the outer struct",
+			haveLine: "test-app override --env st",
+			want:     ":nospace\nst[override]\n",
+		},
+		{
+			name:     "flag not completed by the outer struct",
+			haveLine: "test-app override --stage st",
+			want:     ":nospace\nst[env=]\n",
+		},
+		{
+			name:     "argument following a flag",
+			haveLine: "test-app override -s foo ba",
+			want:     ":nospace\nba[name stage=foo]\n",
+		},
+		{
+			name:     "function of the argument command",
+			haveLine: "test-app argument bu",
+			want:     ":\nbuz\n",
+		},
+		{
+			name:     "words after a double dash",
+			haveLine: "test-app override foo --env bar -- logs -f ",
+			want:     ":\nlogs,-f,bar\n",
+		},
+		{
+			name:     "files after a double dash",
+			haveLine: "test-app link foo -- logs ",
+			want:     ":files\n",
+		},
+		{
+			name:     "flag of an output command",
+			haveLine: "test-app output -s fo",
+			want:     ":nospace\nfo[env=]\n",
+		},
+		{
+			name:     "flag without any function",
+			haveLine: "test-app link --userid ",
+			want:     ":\n",
+		},
+		{
+			name:     "invalid input without any function",
+			haveLine: "test-app link --duration abc --verbose=",
+			want:     ":assign\ntrue\nfalse\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(
+				t,
+				tt.want,
+				executeCompletion(t, dynamicCommand(t), "zsh", tt.haveLine),
+			)
+		})
+	}
+}
+
+type unknownFieldConfig struct {
+	Namespace string `flag:"namespace"`
+}
+
+func (unknownFieldConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{"namespaces": cli.CompleteValues("foo")}
+}
+
+func TestCompleteDynamicFailure(t *testing.T) {
+	argument := func(fn cli.CompleteFunc) cli.Command {
+		return cli.ArgumentCommand{
+			Variable: "app",
+			Complete: fn,
+			Command:  cli.DefaultStaticCommand(noRun[appConfig](t)),
+		}
+	}
+
+	for _, tt := range []struct {
+		name          string
+		haveRoot      cli.Command
+		haveLine      string
+		assertMessage func(testing.TB, string)
+	}{
+		{
+			name: "error",
+			haveRoot: argument(
+				func(context.Context, cli.CommandContext, string) (cli.Completion, error) {
+					return cli.Completion{}, errors.New("unavailable")
+				},
+			),
+			haveLine:      "test-app ",
+			assertMessage: messageContains("completion function: unavailable"),
+		},
+		{
+			name: "context not honored",
+			haveRoot: argument(
+				func(context.Context, cli.CommandContext, string) (cli.Completion, error) {
+					select {}
+				},
+			),
+			haveLine:      "test-app ",
+			assertMessage: messageContains("context deadline exceeded"),
+		},
+		{
+			name:          "unknown field",
+			haveRoot:      cli.DefaultStaticCommand(noRun[unknownFieldConfig](t)),
+			haveLine:      "test-app --namespace ",
+			assertMessage: messageContains(`completion of an unknown field "namespaces"`),
+		},
+		{
+			name:          "invalid input",
+			haveRoot:      dynamicCommand(t),
+			haveLine:      "test-app link --duration abc --stage ",
+			assertMessage: messageContains("populate config"),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var b bytes.Buffer
+
+			ctx, cancel := context.WithTimeout(
+				context.Background(),
+				50*time.Millisecond,
+			)
+
+			defer cancel()
+
+			msg, code := cli.NewApp(
+				cli.WithName("test-app"),
+				cli.WithCommand(tt.haveRoot),
+				cli.WithStdout(&b),
+				cli.WithArgs(
+					[]string{
+						"__complete",
+						"--help=true",
+						"--",
+						"zsh",
+						tt.haveLine,
+					},
+				),
+			).Execute(ctx)
+
+			assert.Equal(t, 1, code)
+			tt.assertMessage(t, msg)
+			assert.Empty(t, b.String())
+		})
+	}
+}
+
+func messageContains(want string) func(testing.TB, string) {
+	return func(t testing.TB, got string) {
+		t.Helper()
+
+		assert.Contains(t, got, want)
+	}
 }
 
 func TestCompleteBash(t *testing.T) {

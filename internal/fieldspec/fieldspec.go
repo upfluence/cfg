@@ -3,6 +3,8 @@
 package fieldspec
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/upfluence/errors"
@@ -36,6 +38,34 @@ type Field struct {
 
 	// Complete is the value of the complete tag of the field.
 	Complete string
+
+	// Owners are the structs holding the field, the outermost comes first.
+	Owners []Owner
+}
+
+// Owner is a struct holding a field, either directly or in a nested struct.
+type Owner struct {
+	// Struct is a pointer to the struct.
+	Struct any
+
+	// Flags and Args are the names of the field, relative to the struct.
+	Flags []string
+	Args  []string
+}
+
+// Has returns true if name is one of the names of the field.
+func (o Owner) Has(name string) bool {
+	return slices.Contains(o.Flags, strings.ToLower(name)) ||
+		slices.Contains(o.Args, name)
+}
+
+// Config describes a configuration struct.
+type Config struct {
+	// Structs are the pointers to the configuration and to its nested structs,
+	// the outermost comes first.
+	Structs []any
+
+	Fields []Field
 }
 
 // FlagNames returns the names of the flag, as typed on the command line.
@@ -67,10 +97,61 @@ func argKeys(f *walker.Field) []string {
 	return walker.BuildFieldKeys(argProvider, f, false)
 }
 
-// List returns the fields of in. The ones nested in maps or slices of structs
-// are ignored, their keys are not known ahead of time.
-func List(in any) ([]Field, error) {
-	var res []Field
+func fieldOwners(f *walker.Field) []Owner {
+	var res []Owner
+
+	// The ancestors added by a walker.Prefixed do not have any value.
+	for cur := f; cur != nil && cur.Value.IsValid(); cur = cur.Ancestor {
+		rel := relativeField(f, cur)
+
+		res = append(
+			res,
+			Owner{
+				// The value can not be used as is when the struct is embedded
+				// through an unexported type.
+				Struct: reflect.NewAt(
+					cur.Value.Type().Elem(),
+					cur.Value.UnsafePointer(),
+				).Interface(),
+				Flags: flagKeys(rel),
+				Args:  argKeys(rel),
+			},
+		)
+	}
+
+	slices.Reverse(res)
+
+	return res
+}
+
+// relativeField returns f without the ancestors of last.
+func relativeField(f, last *walker.Field) *walker.Field {
+	dup := *f
+	dup.Ancestor = nil
+
+	if f != last {
+		dup.Ancestor = relativeField(f.Ancestor, last)
+	}
+
+	return &dup
+}
+
+func rootStruct(in any) any {
+	for {
+		p, ok := in.(walker.Prefixed)
+
+		if !ok {
+			return in
+		}
+
+		in = p.WalkValue()
+	}
+}
+
+// Read describes in. The fields nested in maps or slices of structs are
+// ignored, their keys are not known ahead of time.
+func Read(in any) (Config, error) {
+	c := Config{Structs: []any{rootStruct(in)}}
 
 	err := walker.Walk(
 		in,
@@ -81,14 +162,23 @@ func List(in any) ([]Field, error) {
 				return nil
 			}
 
-			res = append(
-				res,
+			owners := fieldOwners(f)
+
+			for _, o := range owners {
+				if !slices.Contains(c.Structs, o.Struct) {
+					c.Structs = append(c.Structs, o.Struct)
+				}
+			}
+
+			c.Fields = append(
+				c.Fields,
 				Field{
 					Flags:    flagKeys(f),
 					Args:     argKeys(f),
 					Type:     s.String(),
 					Help:     help.FieldHelp(f),
 					Complete: f.Field.Tag.Get("complete"),
+					Owners:   owners,
 				},
 			)
 
@@ -100,5 +190,39 @@ func List(in any) ([]Field, error) {
 		},
 	)
 
-	return res, errors.Wrap(err, "walk")
+	if err != nil {
+		return Config{}, errors.Wrap(err, "walk")
+	}
+
+	return c, nil
+}
+
+type prefixed struct {
+	ancestor *walker.Field
+	value    any
+}
+
+func (p *prefixed) WalkAncestor() *walker.Field { return p.ancestor }
+func (p *prefixed) WalkValue() any              { return p.value }
+
+// Clone returns a shallow copy of in, it can be populated without changing the
+// default values held by in.
+func Clone(in any) any {
+	if p, ok := in.(walker.Prefixed); ok {
+		return &prefixed{
+			ancestor: p.WalkAncestor(),
+			value:    Clone(p.WalkValue()),
+		}
+	}
+
+	v := reflect.ValueOf(in)
+
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return in
+	}
+
+	dup := reflect.New(v.Type().Elem())
+	dup.Elem().Set(v.Elem())
+
+	return dup.Interface()
 }

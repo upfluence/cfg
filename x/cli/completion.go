@@ -2,15 +2,22 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/upfluence/errors"
+	"github.com/upfluence/log/record"
 
+	"github.com/upfluence/cfg"
 	"github.com/upfluence/cfg/internal/fieldspec"
 )
+
+// completionTimeout is the maximum duration of a CompleteFunc.
+const completionTimeout = 3 * time.Second
 
 // Candidate is a value suggested by the completion.
 type Candidate struct {
@@ -41,78 +48,168 @@ func (c Completion) filter(prefix string) Completion {
 	return c
 }
 
+// CompleteFunc suggests the values of an argument or of a flag.
+//
+// The configurator of the CommandContext gives access to the arguments and to
+// the flags already typed, it ignores the missing required fields. Nothing can
+// be read from Stdin, and what is written to Stdout, Stderr or the logger is
+// not displayed by the shell.
+//
+// The candidates which do not start with prefix are ignored, prefix is only
+// given to reduce the amount of data to fetch. No value is suggested if an
+// error is returned or if the context expires.
+type CompleteFunc func(ctx context.Context, cctx CommandContext, prefix string) (Completion, error)
+
+// CompleteValues suggests a fixed set of values.
+func CompleteValues(values ...string) CompleteFunc {
+	return func(context.Context, CommandContext, string) (Completion, error) {
+		return Completion{Candidates: valueCandidates(values)}, nil
+	}
+}
+
+func valueCandidates(vs []string) []Candidate {
+	res := make([]Candidate, len(vs))
+
+	for i, v := range vs {
+		res[i] = Candidate{Value: v}
+	}
+
+	return res
+}
+
+func (fn CompleteFunc) call(ctx context.Context, cctx CommandContext, prefix string) (Completion, error) {
+	type result struct {
+		c   Completion
+		err error
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, completionTimeout)
+
+	defer cancel()
+
+	// The shell is blocked until the completion returns, the timeout has to be
+	// enforced even if fn does not honor its context.
+	resc := make(chan result, 1)
+
+	go func() {
+		c, err := fn(ctx, cctx, prefix)
+
+		resc <- result{c: c, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return Completion{}, errors.Wrap(ctx.Err(), "completion function")
+	case res := <-resc:
+		return res.c, errors.Wrap(res.err, "completion function")
+	}
+}
+
+// wordCompleter completes a word of a command line.
+type wordCompleter struct {
+	// cmd reads the argument following the ones already typed.
+	cmd  Command
+	cctx CommandContext
+}
+
 // complete suggests the values of word, given the words preceding it. When
 // word is of the form --flag=value, the suggestions only cover the value and
 // the first returned value is the "--flag=" part.
 //
-// The commands are never executed, only their introspection methods are
-// called.
-func complete(root Command, words []string, word string) (string, Completion, error) {
-	pa := parseArgs(words)
-	cmd, args, ok := resolveCommand(root, pa.cmds)
+// The commands are never executed, only their introspection methods and their
+// CompleteFunc are called.
+func (a *App) complete(ctx context.Context, words []string, word string) (string, Completion, error) {
+	var (
+		pa     = parseArgs(words)
+		isFlag = !pa.nested && strings.HasPrefix(word, "-")
+		flags  = pa.flags
+
+		pendingFlag string
+	)
+
+	if pa.isFlag && !isFlag {
+		pendingFlag = flags[len(flags)-1]
+		flags = flags[:len(flags)-1]
+	}
+
+	c, ok := newWordCompleter(a.cmd, a.completionContext(pa.cmds, flags))
 
 	if !ok {
 		return "", Completion{}, nil
 	}
 
-	if !pa.nested && strings.HasPrefix(word, "-") {
+	if isFlag {
 		if name, value, ok := strings.Cut(word, "="); ok {
-			c, err := completeFlagValue(cmd, name)
+			cpl, err := c.completeFlagValue(ctx, name, value)
 
-			return name + "=", c.filter(value), err
+			return name + "=", cpl.filter(value), err
 		}
 
-		c, err := completeFlagName(cmd, strings.HasPrefix(word, "--no"))
+		cpl, err := c.completeFlagName(strings.HasPrefix(word, "--no"))
 
-		return "", c.filter(word), err
+		return "", cpl.filter(word), err
 	}
 
-	if pa.isFlag {
-		c, err := completeFlagValue(cmd, pa.flags[len(pa.flags)-1])
+	if pendingFlag != "" {
+		cpl, err := c.completeFlagValue(ctx, pendingFlag, word)
 
-		return "", c.filter(word), err
+		return "", cpl.filter(word), err
 	}
 
-	c, err := completeArgument(cmd, args)
+	cpl, err := c.completeArgument(ctx, word)
 
-	return "", c.filter(word), err
+	return "", cpl.filter(word), err
 }
 
-// resolveCommand returns the command reading the argument following args, and
-// the arguments left to it.
-func resolveCommand(cmd Command, args []string) (Command, []string, bool) {
+func (a *App) completionContext(cmds, flags []string) CommandContext {
+	cctx := a.buildCommandContext(cmds, flags)
+
+	cctx.Configurator = cctx.Configurator.WithOptions(cfg.IgnoreRequired)
+	cctx.Stdin = strings.NewReader("")
+
+	// Stdout is read by the completion script, whereas Stderr is discarded by
+	// it. It is only displayed when the request is executed by hand.
+	cctx.Stdout = a.stderr
+	cctx.Logger = newLogger(a.stderr, a.stderr, record.Notice)
+
+	return cctx
+}
+
+// newWordCompleter consumes the arguments of cctx, the same way as the Run methods
+// of the commands. It returns false if one of them is not expected.
+func newWordCompleter(cmd Command, cctx CommandContext) (*wordCompleter, bool) {
 	for {
 		switch tcmd := cmd.(type) {
 		case *baseCommand:
 			// The baseCommand has to be kept when it wraps the command reading
 			// the next argument, it holds its own flags.
-			if len(args) == 0 || isLeaf(tcmd.Command) {
-				return cmd, args, true
+			if len(cctx.Args) == 0 || isLeaf(tcmd.Command) {
+				return &wordCompleter{cmd: cmd, cctx: cctx}, true
 			}
 
 			cmd = tcmd.Command
 		case SubCommand:
-			if len(args) == 0 {
-				return cmd, args, true
+			if len(cctx.Args) == 0 {
+				return &wordCompleter{cmd: cmd, cctx: cctx}, true
 			}
 
-			next, ok := tcmd.Commands[args[0]]
+			next, ok := tcmd.Commands[cctx.Args[0]]
 
 			if !ok {
-				return nil, nil, false
+				return nil, false
 			}
 
 			cmd = next
-			args = args[1:]
+			cctx = cctx.consumeArg(tcmd.Variable, tcmd.definition(cctx.Definitions))
 		case ArgumentCommand:
-			if len(args) == 0 {
-				return cmd, args, true
+			if len(cctx.Args) == 0 {
+				return &wordCompleter{cmd: cmd, cctx: cctx}, true
 			}
 
 			cmd = tcmd.Command
-			args = args[1:]
+			cctx = cctx.consumeArg(tcmd.Variable, tcmd.definition())
 		default:
-			return cmd, args, true
+			return &wordCompleter{cmd: cmd, cctx: cctx}, true
 		}
 	}
 }
@@ -126,7 +223,9 @@ func isLeaf(cmd Command) bool {
 	return true
 }
 
-func completeArgument(cmd Command, args []string) (Completion, error) {
+func (c *wordCompleter) completeArgument(ctx context.Context, prefix string) (Completion, error) {
+	cmd := c.cmd
+
 	if bcmd, ok := cmd.(*baseCommand); ok {
 		cmd = bcmd.Command
 	}
@@ -135,8 +234,13 @@ func completeArgument(cmd Command, args []string) (Completion, error) {
 	case SubCommand:
 		return completeSubCommand(tcmd), nil
 	case ArgumentCommand:
-		return completeValue(
-			tcmd,
+		if tcmd.Complete != nil {
+			return tcmd.Complete.call(ctx, c.cctx, prefix)
+		}
+
+		return c.completeValue(
+			ctx,
+			prefix,
 			func(f fieldspec.Field) bool {
 				return slices.Contains(f.Args, tcmd.Variable)
 			},
@@ -145,9 +249,39 @@ func completeArgument(cmd Command, args []string) (Completion, error) {
 		return Completion{}, nil
 	}
 
-	// The words following a double dash are usually given to another command,
-	// they are the only ones not described by the configuration.
-	return Completion{Files: slices.Contains(args, "--")}, nil
+	return c.completePassthrough(ctx, prefix)
+}
+
+// completePassthrough suggests the words following a double dash. They are
+// usually given to another command, the files are suggested by default as they
+// are not described by the configuration.
+func (c *wordCompleter) completePassthrough(ctx context.Context, prefix string) (Completion, error) {
+	idx := slices.Index(c.cctx.Args, PassthroughArgs)
+
+	if idx == -1 {
+		return Completion{}, nil
+	}
+
+	cfgs, err := commandConfigs(c.cmd)
+
+	if err != nil {
+		return Completion{}, err
+	}
+
+	fn, err := c.findFunc(ctx, cfgs, (*configCompletions).passthrough)
+
+	if err != nil {
+		return Completion{}, err
+	}
+
+	if fn == nil {
+		return Completion{Files: true}, nil
+	}
+
+	cctx := c.cctx
+	cctx.Args = cctx.Args[idx+1:]
+
+	return fn.call(ctx, cctx, prefix)
 }
 
 func completeSubCommand(cmd SubCommand) Completion {
@@ -191,17 +325,23 @@ func shortHelp(cmd Command) string {
 	return b.String()
 }
 
-func completeFlagName(cmd Command, negated bool) (Completion, error) {
+func (c *wordCompleter) completeFlagName(negated bool) (Completion, error) {
 	var (
-		c Completion
+		res Completion
 
 		seen = make(map[string]struct{})
 	)
 
-	fs, err := commandFields(cmd)
+	cfgs, err := commandConfigs(c.cmd)
 
 	if err != nil {
-		return c, err
+		return res, err
+	}
+
+	fs, err := configFields(cfgs)
+
+	if err != nil {
+		return res, err
 	}
 
 	for _, f := range fs {
@@ -213,26 +353,26 @@ func completeFlagName(cmd Command, negated bool) (Completion, error) {
 
 			seen[name] = struct{}{}
 
-			c.Candidates = append(
-				c.Candidates,
+			res.Candidates = append(
+				res.Candidates,
 				Candidate{Value: name, Description: f.Help},
 			)
 
 			long, ok := strings.CutPrefix(name, "--")
 
 			if ok && negated && f.Type == "bool" {
-				c.Candidates = append(
-					c.Candidates,
+				res.Candidates = append(
+					res.Candidates,
 					Candidate{Value: "--no-" + long, Description: f.Help},
 				)
 			}
 		}
 	}
 
-	return c, nil
+	return res, nil
 }
 
-func completeFlagValue(cmd Command, name string) (Completion, error) {
+func (c *wordCompleter) completeFlagValue(ctx context.Context, name, prefix string) (Completion, error) {
 	key := strings.TrimPrefix(strings.TrimPrefix(name, "-"), "-")
 
 	// The provider ignores the value of the negated flags.
@@ -240,16 +380,36 @@ func completeFlagValue(cmd Command, name string) (Completion, error) {
 		return Completion{}, nil
 	}
 
-	return completeValue(
-		cmd,
+	return c.completeValue(
+		ctx,
+		prefix,
 		func(f fieldspec.Field) bool { return slices.Contains(f.Flags, key) },
 	)
 }
 
-// completeValue suggests the values of the first field of cmd accepted by
-// match.
-func completeValue(cmd Command, match func(fieldspec.Field) bool) (Completion, error) {
-	fs, err := commandFields(cmd)
+// completeValue suggests the values of the field accepted by match.
+func (c *wordCompleter) completeValue(ctx context.Context, prefix string, match func(fieldspec.Field) bool) (Completion, error) {
+	cfgs, err := commandConfigs(c.cmd)
+
+	if err != nil {
+		return Completion{}, err
+	}
+
+	fn, err := c.findFunc(
+		ctx,
+		cfgs,
+		func(cc *configCompletions) CompleteFunc { return cc.field(match) },
+	)
+
+	if err != nil {
+		return Completion{}, err
+	}
+
+	if fn != nil {
+		return fn.call(ctx, c.cctx, prefix)
+	}
+
+	fs, err := configFields(cfgs)
 
 	if err != nil {
 		return Completion{}, err
@@ -264,6 +424,30 @@ func completeValue(cmd Command, match func(fieldspec.Field) bool) (Completion, e
 	return fieldCompletion(fs[idx]), nil
 }
 
+// findFunc returns the first function found in the configurations, nil if there
+// is none. The configurations are populated beforehand for the function to use
+// the default values of the command and the input already typed.
+func (c *wordCompleter) findFunc(ctx context.Context, cfgs []any, find func(*configCompletions) CompleteFunc) (CompleteFunc, error) {
+	for _, cfg := range cfgs {
+		cfg = fieldspec.Clone(cfg)
+
+		// An invalid input only matters to the functions, it must not prevent
+		// the other fields from being completed.
+		populateErr := c.cctx.Configurator.Populate(ctx, cfg)
+		cc, err := newConfigCompletions(cfg)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if fn := find(cc); fn != nil {
+			return fn, errors.Wrap(populateErr, "populate config")
+		}
+	}
+
+	return nil, nil
+}
+
 func fieldCompletion(f fieldspec.Field) Completion {
 	switch f.Complete {
 	case "file":
@@ -274,30 +458,24 @@ func fieldCompletion(f fieldspec.Field) Completion {
 
 	if f.Type == "bool" {
 		return Completion{
-			Candidates: []Candidate{{Value: "true"}, {Value: "false"}},
+			Candidates: valueCandidates([]string{"true", "false"}),
 		}
 	}
 
 	return Completion{}
 }
 
-func commandFields(cmd Command) ([]fieldspec.Field, error) {
+func configFields(cfgs []any) ([]fieldspec.Field, error) {
 	var res []fieldspec.Field
 
-	cfgs, err := commandConfigs(cmd)
-
-	if err != nil {
-		return nil, err
-	}
-
 	for _, cfg := range cfgs {
-		fs, err := fieldspec.List(cfg)
+		cc, err := newConfigCompletions(cfg)
 
 		if err != nil {
-			return nil, errors.WithStack(err)
+			return nil, err
 		}
 
-		res = append(res, fs...)
+		res = append(res, cc.fields...)
 	}
 
 	return res, nil

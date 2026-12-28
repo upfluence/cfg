@@ -333,6 +333,46 @@ type Config struct {
 }
 ```
 
+A configuration suggests the other values by implementing `cli.Completer`. It is populated with the default values of the command, the flags and the arguments already typed:
+
+```go
+type Config struct {
+  Namespace string `flag:"n,namespace"`
+  Name      string `arg:"name"`
+}
+
+func (c Config) Completions() map[string]cli.CompleteFunc {
+  return map[string]cli.CompleteFunc{
+    "namespace": cli.CompleteValues("production", "staging"),
+    "name":      c.completeName,
+  }
+}
+
+func (c Config) completeName(ctx context.Context, _ cli.CommandContext, prefix string) (cli.Completion, error) {
+  names, err := listNames(ctx, c.Namespace, prefix)
+
+  if err != nil {
+    return cli.Completion{}, err
+  }
+
+  var res cli.Completion
+
+  for _, name := range names {
+    res.Candidates = append(res.Candidates, cli.Candidate{Value: name})
+  }
+
+  return res, nil
+}
+```
+
+The functions of the embedded and nested structs are used too, so a configuration shared by many commands only defines them once. The words following `--` are completed by the function named `cli.PassthroughArgs`.
+
+No value is suggested when the function fails or takes more than 3 seconds. The errors are displayed when the request is sent by hand:
+
+```bash
+myapp __complete --help=true -- zsh "myapp describe "
+```
+
 The flags are discovered from the `Help` and `Synopsis` of the commands, which are never executed by the completion. The binary has to be installed under the name given to `cli.WithName`.
 
 ## Contributing

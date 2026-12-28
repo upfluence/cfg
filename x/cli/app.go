@@ -115,10 +115,13 @@ func (a *App) parseArgs() ([]string, []string) {
 }
 
 func (a *App) commandContext() CommandContext {
+	return a.buildCommandContext(a.parseArgs())
+}
+
+func (a *App) buildCommandContext(cmds, flags []string) CommandContext {
 	var (
-		cmds, flags = a.parseArgs()
-		args        = make(map[string]string)
-		ps          = append(
+		args = make(map[string]string)
+		ps   = append(
 			a.ps,
 			pflags.NewProvider(flags),
 			argProvider(args),
@@ -148,7 +151,7 @@ func (a *App) Run(ctx context.Context) {
 
 func (a *App) run(ctx context.Context) error {
 	if args, ok := completionRequestArgs(a.args); ok {
-		return a.complete(args)
+		return a.runCompletion(ctx, args)
 	}
 
 	if len(a.args) == 2 && a.args[0] == completionScriptCommand {

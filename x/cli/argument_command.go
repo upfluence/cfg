@@ -9,6 +9,10 @@ import (
 type ArgumentCommand struct {
 	Variable string
 	Command  Command
+
+	// Complete suggests the values of the argument in the shell completion.
+	// Default is to use the configuration of Command, see Completer.
+	Complete CompleteFunc
 }
 
 func (sc ArgumentCommand) definition() CommandDefinition {

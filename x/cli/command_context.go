@@ -60,6 +60,18 @@ func (cctx CommandContext) SubCommand(ctx context.Context, n string, args ...str
 	return cmd
 }
 
+// consumeArg assigns the first argument to variable, if there is one.
+func (cctx CommandContext) consumeArg(variable string, def CommandDefinition) CommandContext {
+	if variable != "" {
+		cctx.args[variable] = cctx.Args[0]
+	}
+
+	cctx.Args = cctx.Args[1:]
+	cctx.Definitions = append(cctx.Definitions, def)
+
+	return cctx
+}
+
 func (cctx CommandContext) introspectionOptions() IntrospectionOptions {
 	return IntrospectionOptions{
 		AppName:     cctx.appName,
