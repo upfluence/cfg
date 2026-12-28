@@ -37,7 +37,8 @@ type helper interface {
 	Help() string
 }
 
-func fieldHelp(f *walker.Field) string {
+// FieldHelp returns the description of f, from its Help method or its help tag.
+func FieldHelp(f *walker.Field) string {
 	fv := reflectutil.IndirectedValue(f.Value).FieldByName(f.Field.Name)
 
 	if fv.CanAddr() && fv.Addr().Type().Implements(helperType) {
@@ -101,7 +102,7 @@ func (w *Writer) buildWalkFn(out io.Writer, n *int, includeDefaults bool) walker
 		b.WriteString(s.String())
 
 		if includeDefaults {
-			if h := fieldHelp(f); h != "" {
+			if h := FieldHelp(f); h != "" {
 				b.WriteString(" ")
 				b.WriteString(h)
 			}

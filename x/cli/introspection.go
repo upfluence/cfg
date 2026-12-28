@@ -19,6 +19,10 @@ type IntrospectionOptions struct {
 	Short       bool
 
 	args map[string]string
+
+	// collect receives the definitions of the command instead of having them
+	// written, this is how the completion discovers the flags of a command.
+	collect func([]CommandDefinition)
 }
 
 func (io IntrospectionOptions) argName(arg string) string {
@@ -35,6 +39,7 @@ func (io IntrospectionOptions) withDefinition(def CommandDefinition) Introspecti
 		Definitions: append(io.Definitions, def),
 		Short:       io.Short,
 		args:        io.args,
+		collect:     io.collect,
 	}
 }
 
@@ -113,6 +118,10 @@ func writeHelp(w io.Writer, opts IntrospectionOptions) (int, error) {
 }
 
 func writeOptions(w io.Writer, opts IntrospectionOptions) (int, error) {
+	if opts.collect != nil {
+		return 0, nil
+	}
+
 	var cfgs []interface{}
 
 	for _, def := range opts.Definitions {
@@ -132,6 +141,12 @@ func SynopsisWriter(in interface{}) IntrospectionFunc {
 }
 
 func writeSynopsis(w io.Writer, opts IntrospectionOptions) (int, error) {
+	if opts.collect != nil {
+		opts.collect(opts.Definitions)
+
+		return 0, nil
+	}
+
 	var n int
 
 	if opts.AppName != "" {

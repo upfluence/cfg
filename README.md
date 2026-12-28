@@ -306,6 +306,35 @@ app := cli.NewApp(
 app.Run(context.Background())
 ```
 
+### Shell completion
+
+The apps built with a `cli.SubCommand` have a `completion` command. It completes the sub commands and the flags in bash and zsh:
+
+```bash
+# In ~/.bashrc
+eval "$(myapp completion bash)"
+
+# In ~/.zshrc, after compinit
+eval "$(myapp completion zsh)"
+```
+
+The other apps expose the same scripts through a hidden command, to not conflict with their own arguments:
+
+```bash
+eval "$(myapp __completion zsh)"
+```
+
+The files and the directories are only suggested for the fields with a `complete` tag, and for the words following `--`:
+
+```go
+type Config struct {
+  Input  string `arg:"input"    complete:"file"`
+  Target string `complete:"dir" flag:"target"`
+}
+```
+
+The flags are discovered from the `Help` and `Synopsis` of the commands, which are never executed by the completion. The binary has to be installed under the name given to `cli.WithName`.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit issues or pull requests.

@@ -47,59 +47,71 @@ func NewApp(opts ...Option) *App {
 	}
 }
 
-func (a *App) parseArgs() ([]string, []string) {
-	var (
-		cmds  []string
-		flags []string
+type parsedArgs struct {
+	cmds  []string
+	flags []string
 
-		isFlag bool
-		nested bool
-	)
+	// isFlag is true when the last argument is a flag which takes the next
+	// one as its value.
+	isFlag bool
 
-	for _, arg := range a.args {
+	// nested is true once "--" is found.
+	nested bool
+}
+
+func parseArgs(args []string) parsedArgs {
+	var pa parsedArgs
+
+	for _, arg := range args {
 		if len(arg) == 0 {
 			continue
 		}
 
-		if nested {
-			cmds = append(cmds, arg)
+		if pa.nested {
+			pa.cmds = append(pa.cmds, arg)
 			continue
 		}
 
 		if arg == "--" {
-			isFlag = false
+			pa.isFlag = false
 
-			cmds = append(cmds, arg)
+			pa.cmds = append(pa.cmds, arg)
 
-			nested = true
+			pa.nested = true
 
 			continue
 		}
 
 		if arg[0] == '-' {
-			isFlag = true
+			pa.isFlag = true
 
-			flags = append(flags, arg)
+			pa.flags = append(pa.flags, arg)
 
 			if strings.Contains(arg, "=") {
-				isFlag = false
+				pa.isFlag = false
 			}
 
 			continue
 		}
 
-		if isFlag {
-			isFlag = false
+		if pa.isFlag {
+			pa.isFlag = false
 
-			flags = append(flags, arg)
+			pa.flags = append(pa.flags, arg)
 
 			continue
 		}
 
-		cmds = append(cmds, arg)
+		pa.cmds = append(pa.cmds, arg)
 	}
 
-	return cmds, flags
+	return pa
+}
+
+func (a *App) parseArgs() ([]string, []string) {
+	pa := parseArgs(a.args)
+
+	return pa.cmds, pa.flags
 }
 
 func (a *App) commandContext() CommandContext {
@@ -134,13 +146,25 @@ func (a *App) Run(ctx context.Context) {
 	os.Exit(code)
 }
 
+func (a *App) run(ctx context.Context) error {
+	if args, ok := completionRequestArgs(a.args); ok {
+		return a.complete(args)
+	}
+
+	if len(a.args) == 2 && a.args[0] == completionScriptCommand {
+		return writeCompletionScript(a.stdout, a.args[1], a.name)
+	}
+
+	return a.cmd.Run(ctx, a.commandContext()) //nolint:wrapcheck // Execute checks the type of the error
+}
+
 func (a *App) Execute(ctx context.Context) (string, int) {
 	var (
 		msg  string
 		code int
 	)
 
-	if err := a.cmd.Run(ctx, a.commandContext()); err != nil {
+	if err := a.run(ctx); err != nil {
 		code = 1
 
 		switch serr := err.(type) {
