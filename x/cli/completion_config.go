@@ -56,7 +56,8 @@ func newConfigCompletions(in any) (*configCompletions, error) {
 	}
 
 	for _, s := range cc.structs {
-		if cp, ok := s.(Completer); ok {
+		// The embedded pointers are left nil by Read when they are empty.
+		if cp, ok := fieldspec.Clone(s).(Completer); ok {
 			cc.fns[s] = cp.Completions()
 		}
 	}

@@ -1,7 +1,7 @@
 # bash completion for {{name}}
 
 _{{name}}_completion() {
-    local cmd=$1 out directives line
+    local cmd=$1 out directives line i
 
     COMPREPLY=()
 
@@ -39,6 +39,14 @@ _{{name}}_completion() {
 
     # The bash shipped with macOS does not have compopt.
     if ! type compopt &>/dev/null; then
+        # The files are only quoted by bash with the filenames option.
+        if [[ $directives == *" files "* || $directives == *" dirs "* ]]; then
+            for i in "${!COMPREPLY[@]}"; do
+                printf -v line %q "${COMPREPLY[i]}"
+                COMPREPLY[i]=$line
+            done
+        fi
+
         return 0
     fi
 

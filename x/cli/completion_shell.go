@@ -51,7 +51,7 @@ func (a *App) runCompletion(ctx context.Context, args []string) error {
 		return errors.New("invalid completion request")
 	}
 
-	words, quoted := splitLine(args[1])
+	words, quote := splitLine(args[1])
 
 	if len(words) < 2 {
 		return errors.New("no word to complete")
@@ -81,8 +81,8 @@ func (a *App) runCompletion(ctx context.Context, args []string) error {
 		lines = bashLines(
 			c,
 			assign,
-			replacedPrefix(word, args[2], quoted),
-			quoted,
+			replacedPrefix(word, args[2], quote),
+			quote,
 			args[3] == bashListing,
 		)
 	default:
@@ -141,22 +141,29 @@ func zshLines(c Completion) []string {
 
 // bashLines formats the candidates for COMPREPLY. Bash has no notion of
 // description, they are added to the values when bash only displays them.
-func bashLines(c Completion, assign, replaced string, quoted, listing bool) []string {
+func bashLines(c Completion, assign, replaced string, quote rune, listing bool) []string {
 	var (
 		res   []string
 		width int
 
-		cds = printableCandidates(c)
-		// The shell takes care of the quoting when it handles files.
+		cds   = printableCandidates(c)
 		files = c.Files || c.Dirs
 	)
 
-	for i, cd := range cds {
-		cds[i].Value = strings.TrimPrefix(assign+cd.Value, replaced)
+	// Bash quotes the candidates on its own when it handles files, but not all
+	// the special characters nor in all its versions.
+	if files {
+		cds = slices.DeleteFunc(
+			cds,
+			func(cd Candidate) bool { return escapeWord(cd.Value, 0) != cd.Value },
+		)
+	}
 
-		if !quoted && !files {
-			cds[i].Value = escapeWord(cds[i].Value)
-		}
+	for i, cd := range cds {
+		cds[i].Value = escapeWord(
+			strings.TrimPrefix(assign+cd.Value, replaced),
+			quote,
+		)
 
 		width = max(width, utf8.RuneCountInString(cds[i].Value))
 	}
@@ -193,11 +200,13 @@ func printableCandidates(c Completion) []Candidate {
 // replacedPrefix returns the part of word that is kept by bash. It splits the
 // words on more characters than the spaces (e.g. = and :) and only replaces
 // the last part.
-func replacedPrefix(word, replaced string, quoted bool) string {
-	if !quoted {
-		ws, _ := splitLine(replaced)
-		replaced = ws[len(ws)-1]
+func replacedPrefix(word, replaced string, quote rune) string {
+	if quote != 0 {
+		replaced = string(quote) + replaced
 	}
+
+	ws, _ := splitLine(replaced)
+	replaced = ws[len(ws)-1]
 
 	prefix, ok := strings.CutSuffix(word, replaced)
 
@@ -208,7 +217,26 @@ func replacedPrefix(word, replaced string, quoted bool) string {
 	return prefix
 }
 
-func escapeWord(v string) string {
+var (
+	singleQuoteEscaper = strings.NewReplacer(`'`, `'\''`)
+	doubleQuoteEscaper = strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		"$", `\$`,
+		"`", "\\`",
+	)
+)
+
+// escapeWord escapes the special characters of v, given the quote opened before
+// it. The quote is 0 if there is none.
+func escapeWord(v string, quote rune) string {
+	switch quote {
+	case '\'':
+		return singleQuoteEscaper.Replace(v)
+	case '"':
+		return doubleQuoteEscaper.Replace(v)
+	}
+
 	var b strings.Builder
 
 	for _, r := range v {
@@ -225,9 +253,9 @@ func escapeWord(v string) string {
 
 // splitLine splits a command line into words and removes their quotes, the
 // expansions are left untouched. The last word is the one under the cursor, it
-// is empty when the line ends with a space. The returned boolean is true if
-// this word is in an unterminated quote.
-func splitLine(line string) ([]string, bool) {
+// is empty when the line ends with a space. The returned rune is the quote left
+// open by this word, 0 if there is none.
+func splitLine(line string) ([]string, rune) {
 	var (
 		words   []string
 		word    strings.Builder
@@ -273,5 +301,5 @@ func splitLine(line string) ([]string, bool) {
 		}
 	}
 
-	return append(words, word.String()), quote != 0
+	return append(words, word.String()), quote
 }

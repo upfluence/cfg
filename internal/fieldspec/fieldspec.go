@@ -248,7 +248,10 @@ func (p *prefixed) WalkAncestor() *walker.Field { return p.ancestor }
 func (p *prefixed) WalkValue() any              { return p.value }
 
 // Clone returns a shallow copy of in, it can be populated without changing the
-// default values held by in.
+// default values held by in, besides the ones of its nested pointers.
+//
+// The embedded pointers are never nil in the copy, the methods promoted from
+// them can always be called.
 func Clone(in any) any {
 	if p, ok := in.(walker.Prefixed); ok {
 		return &prefixed{
@@ -265,6 +268,32 @@ func Clone(in any) any {
 
 	dup := reflect.New(v.Type().Elem())
 	dup.Elem().Set(v.Elem())
+	initEmbedded(dup.Elem())
 
 	return dup.Interface()
+}
+
+func initEmbedded(v reflect.Value) {
+	if v.Kind() != reflect.Struct {
+		return
+	}
+
+	for i := range v.NumField() {
+		fv := v.Field(i)
+
+		if !v.Type().Field(i).Anonymous {
+			continue
+		}
+
+		if fv.Kind() == reflect.Pointer {
+			if !fv.IsNil() || !fv.CanSet() {
+				continue
+			}
+
+			fv.Set(reflect.New(fv.Type().Elem()))
+			fv = fv.Elem()
+		}
+
+		initEmbedded(fv)
+	}
 }

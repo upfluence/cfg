@@ -398,8 +398,24 @@ func (c udsConfig) Completions() map[string]cli.CompleteFunc {
 	return map[string]cli.CompleteFunc{"env": describe("[uds]")}
 }
 
-// dynamicConfig embeds two structs with completions, none of them is promoted.
+// PointerConfig is exported to be populated once embedded as a pointer.
+type PointerConfig struct {
+	Region string `flag:"region"`
+	Zone   string `flag:"zone"`
+}
+
+func (c PointerConfig) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{"zone": describe("[region=%s]", c.Region)}
+}
+
+// pointerConfig gets the method of a nil pointer.
+type pointerConfig struct {
+	*PointerConfig
+}
+
+// dynamicConfig embeds structs with completions, none of them is promoted.
 type dynamicConfig struct {
+	*PointerConfig
 	stageConfig
 	appConfig
 
@@ -474,7 +490,8 @@ func dynamicCommand(t *testing.T) cli.Command {
 					},
 				),
 			),
-			"tagged": cli.DefaultStaticCommand(noRun[taggedConfig](t)),
+			"tagged":  cli.DefaultStaticCommand(noRun[taggedConfig](t)),
+			"pointer": cli.DefaultStaticCommand(noRun[pointerConfig](t)),
 		},
 	}
 }
@@ -519,6 +536,26 @@ func TestCompleteDynamic(t *testing.T) {
 			name:     "flag of an embedded struct with a prefix",
 			haveLine: "test-app tagged --tagged.e st",
 			want:     ":nospace\nst[uds]\n",
+		},
+		{
+			name:     "flag of a nil embedded pointer",
+			haveLine: "test-app pointer --zone st",
+			want:     ":nospace\nst[region=]\n",
+		},
+		{
+			name:     "flag of an embedded pointer already typed",
+			haveLine: "test-app pointer --region eu --zone st",
+			want:     ":nospace\nst[region=eu]\n",
+		},
+		{
+			name:     "flag of a nil pointer embedded among others",
+			haveLine: "test-app link --zone st",
+			want:     ":nospace\nst[region=]\n",
+		},
+		{
+			name:     "flag names of a nil embedded pointer",
+			haveLine: "test-app pointer --zo",
+			want:     ":\n--zone\n",
 		},
 		{
 			name:     "flag completed by the outer struct",
@@ -783,7 +820,20 @@ func TestCompleteBash(t *testing.T) {
 			"topic:create": noop,
 			"topic:rm":     noop,
 			"with space":   noop,
+			"$(id)`id`":    noop,
+			`quo"te\d`:     noop,
+			"it's":         noop,
 			"leaf":         completionLeaf(t),
+			"mixed": cli.ArgumentCommand{
+				Variable: "name",
+				Complete: func(context.Context, cli.CommandContext, string) (cli.Completion, error) {
+					return cli.Completion{
+						Candidates: []cli.Candidate{{Value: "foo"}, {Value: "$(id)"}},
+						Files:      true,
+					}, nil
+				},
+				Command: noop,
+			},
 		},
 	}
 
@@ -829,11 +879,45 @@ func TestCompleteBash(t *testing.T) {
 			want:         ":\nwith\\ space\n",
 		},
 		{
-			name:         "special characters are kept in quotes",
+			name:         "spaces are kept in quotes",
 			haveLine:     `test-app "with s`,
 			haveReplaced: `with s`,
 			haveType:     "9",
 			want:         ":\nwith space\n",
+		},
+		{
+			name:         "expansions are escaped in double quotes",
+			haveLine:     `test-app "\$`,
+			haveReplaced: `\$`,
+			haveType:     "9",
+			want:         ":\n\\$(id)\\`id\\`\n",
+		},
+		{
+			name:         "expansions are kept in single quotes",
+			haveLine:     `test-app '$`,
+			haveReplaced: `$`,
+			haveType:     "9",
+			want:         ":\n$(id)`id`\n",
+		},
+		{
+			name:         "double quote in double quotes",
+			haveLine:     `test-app "quo`,
+			haveReplaced: `quo`,
+			haveType:     "9",
+			want:         ":\nquo\\\"te\\\\d\n",
+		},
+		{
+			name:         "single quote in single quotes",
+			haveLine:     `test-app 'it`,
+			haveReplaced: `it`,
+			haveType:     "9",
+			want:         ":\nit'\\''s\n",
+		},
+		{
+			name:     "special characters are skipped among the files",
+			haveLine: "test-app mixed ",
+			haveType: "9",
+			want:     ":files\nfoo\n",
 		},
 		{
 			name:         "descriptions are only listed",
