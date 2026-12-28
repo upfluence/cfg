@@ -39,6 +39,8 @@ func (of *outputFormat) Parse(s string) error {
 	return nil
 }
 
+func (of outputFormat) CompletionValues() []string { return of.keys }
+
 func (of outputFormat) Help() string {
 	return fmt.Sprintf("Output format (formats: [%s])", strings.Join(of.keys, " "))
 }

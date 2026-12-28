@@ -365,6 +365,15 @@ func (c Config) completeName(ctx context.Context, _ cli.CommandContext, prefix s
 }
 ```
 
+`cli.CompleteList` suggests the values of a comma separated list. The types with a fixed set of values do not need any function:
+
+```go
+type Level string
+
+// CompletionValues suggests the values of the fields of type Level or []Level.
+func (Level) CompletionValues() []string { return []string{"low", "high"} }
+```
+
 The functions of the embedded and nested structs are used too, so a configuration shared by many commands only defines them once. The words following `--` are completed by the function named `cli.PassthroughArgs`.
 
 No value is suggested when the function fails or takes more than 3 seconds. The errors are displayed when the request is sent by hand:

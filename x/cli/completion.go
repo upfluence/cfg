@@ -67,6 +67,35 @@ func CompleteValues(values ...string) CompleteFunc {
 	}
 }
 
+// CompleteList suggests the values of a comma separated list, the ones already
+// in the list are not suggested again.
+func CompleteList(values ...string) CompleteFunc {
+	return func(_ context.Context, _ CommandContext, prefix string) (Completion, error) {
+		return completeList(values, prefix), nil
+	}
+}
+
+func completeList(values []string, prefix string) Completion {
+	var (
+		res Completion
+
+		// head includes the last comma.
+		head = prefix[:strings.LastIndex(prefix, ",")+1]
+		used = strings.Split(head, ",")
+	)
+
+	for _, v := range values {
+		if !slices.Contains(used, v) {
+			res.Candidates = append(res.Candidates, Candidate{Value: head + v})
+		}
+	}
+
+	// Another value may follow, unless this is the last one.
+	res.NoSpace = len(res.Candidates) > 1
+
+	return res
+}
+
 func valueCandidates(vs []string) []Candidate {
 	res := make([]Candidate, len(vs))
 
@@ -421,7 +450,7 @@ func (c *wordCompleter) completeValue(ctx context.Context, prefix string, match 
 		return Completion{}, nil
 	}
 
-	return fieldCompletion(fs[idx]), nil
+	return fieldCompletion(fs[idx], prefix), nil
 }
 
 // findFunc returns the first function found in the configurations, nil if there
@@ -448,12 +477,20 @@ func (c *wordCompleter) findFunc(ctx context.Context, cfgs []any, find func(*con
 	return nil, nil
 }
 
-func fieldCompletion(f fieldspec.Field) Completion {
+func fieldCompletion(f fieldspec.Field, prefix string) Completion {
 	switch f.Complete {
 	case "file":
 		return Completion{Files: true}
 	case "dir":
 		return Completion{Dirs: true}
+	}
+
+	if f.IsList {
+		return completeList(f.Values, prefix)
+	}
+
+	if len(f.Values) > 0 {
+		return Completion{Candidates: valueCandidates(f.Values)}
 	}
 
 	if f.Type == "bool" {

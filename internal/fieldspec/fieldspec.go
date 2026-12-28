@@ -10,6 +10,7 @@ import (
 	"github.com/upfluence/errors"
 
 	"github.com/upfluence/cfg/internal/help"
+	"github.com/upfluence/cfg/internal/reflectutil"
 	"github.com/upfluence/cfg/internal/setter"
 	"github.com/upfluence/cfg/internal/walker"
 	"github.com/upfluence/cfg/provider"
@@ -38,6 +39,12 @@ type Field struct {
 
 	// Complete is the value of the complete tag of the field.
 	Complete string
+
+	// Values are the only values accepted by the field, if they are known.
+	Values []string
+
+	// IsList is true when the field accepts many Values, separated by commas.
+	IsList bool
 
 	// Owners are the structs holding the field, the outermost comes first.
 	Owners []Owner
@@ -95,6 +102,38 @@ func flagKeys(f *walker.Field) []string {
 
 func argKeys(f *walker.Field) []string {
 	return walker.BuildFieldKeys(argProvider, f, false)
+}
+
+// valuer is implemented by the types accepting a fixed set of values.
+type valuer interface {
+	CompletionValues() []string
+}
+
+// fieldValues returns the values accepted by the field, and if it accepts many
+// of them.
+func fieldValues(f *walker.Field) ([]string, bool) {
+	fv := reflectutil.IndirectedValue(f.Value).FieldByName(f.Field.Name)
+
+	switch {
+	case fv.Kind() != reflect.Pointer:
+		fv = fv.Addr()
+	case fv.IsNil():
+		fv = reflect.New(fv.Type().Elem())
+	}
+
+	if v, ok := fv.Interface().(valuer); ok {
+		return v.CompletionValues(), false
+	}
+
+	if t := fv.Type().Elem(); t.Kind() == reflect.Slice {
+		elem := reflect.New(reflectutil.IndirectedType(t.Elem()))
+
+		if v, ok := elem.Interface().(valuer); ok {
+			return v.CompletionValues(), true
+		}
+	}
+
+	return nil, false
 }
 
 func fieldOwners(f *walker.Field) []Owner {
@@ -163,6 +202,7 @@ func Read(in any) (Config, error) {
 			}
 
 			owners := fieldOwners(f)
+			values, isList := fieldValues(f)
 
 			for _, o := range owners {
 				if !slices.Contains(c.Structs, o.Struct) {
@@ -178,6 +218,8 @@ func Read(in any) (Config, error) {
 					Type:     s.String(),
 					Help:     help.FieldHelp(f),
 					Complete: f.Field.Tag.Get("complete"),
+					Values:   values,
+					IsList:   isList,
 					Owners:   owners,
 				},
 			)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/upfluence/cfg/x/cli"
 	"github.com/upfluence/cfg/x/cli/output"
+	"github.com/upfluence/cfg/x/cli/output/printer/table"
 )
 
 type completionConfig struct {
@@ -668,6 +669,109 @@ func messageContains(want string) func(testing.TB, string) {
 		t.Helper()
 
 		assert.Contains(t, got, want)
+	}
+}
+
+type level string
+
+func (level) CompletionValues() []string { return []string{"high", "low"} }
+
+type embeddedValuesConfig struct {
+	Embedded level `flag:"embedded"`
+}
+
+type valuesConfig struct {
+	embeddedValuesConfig
+
+	Level     level    `flag:"level"`
+	LevelPtr  *level   `flag:"level-ptr"`
+	Levels    []level  `flag:"levels"`
+	LevelPtrs []*level `flag:"level-ptrs"`
+}
+
+type valuesResult struct {
+	Name string `table:"name"`
+	Size int    `table:"size"`
+}
+
+func TestCompleteValues(t *testing.T) {
+	root := output.WrapDefaultCommand(
+		output.DefaultStaticCommand(
+			func(context.Context, cli.CommandContext, valuesConfig) ([]valuesResult, error) {
+				return nil, nil
+			},
+		),
+		table.NewDefaultTablePrinter[valuesResult](),
+	)
+
+	for _, tt := range []struct {
+		name     string
+		haveLine string
+		want     string
+	}{
+		{
+			name:     "log level",
+			haveLine: "test-app --log-level ",
+			want:     ":\ndebug\ninfo\nnotice\nwarning\nerror\n",
+		},
+		{
+			name:     "output format",
+			haveLine: "test-app -o ",
+			want:     ":\njson\ntable\nyaml\n",
+		},
+		{
+			name:     "columns",
+			haveLine: "test-app --output.table.columns ",
+			want:     ":nospace\nname\nsize\n",
+		},
+		{
+			name:     "last column",
+			haveLine: "test-app --output.table.columns=name,",
+			want:     ":assign\nname,size\n",
+		},
+		{
+			name:     "value",
+			haveLine: "test-app --level h",
+			want:     ":\nhigh\n",
+		},
+		{
+			name:     "nil pointer",
+			haveLine: "test-app --level-ptr ",
+			want:     ":\nhigh\nlow\n",
+		},
+		{
+			name:     "slice",
+			haveLine: "test-app --levels l",
+			want:     ":nospace\nlow\n",
+		},
+		{
+			name:     "slice of pointers",
+			haveLine: "test-app --level-ptrs low,",
+			want:     ":\nlow,high\n",
+		},
+		{
+			name:     "unexported embedded struct",
+			haveLine: "test-app --embedded ",
+			want:     ":\nhigh\nlow\n",
+		},
+		{
+			name:     "values already typed",
+			haveLine: "test-app -o json --output.table.columns name -o t",
+			want:     ":\ntable\n",
+		},
+		{
+			name:     "columns already typed",
+			haveLine: "test-app --output.table.columns name --output.table.columns ",
+			want:     ":nospace\nname\nsize\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(
+				t,
+				tt.want,
+				executeCompletion(t, root, "zsh", tt.haveLine),
+			)
+		})
 	}
 }
 
