@@ -34,6 +34,41 @@ func (lce leafCommandExecutor) execute(ctx context.Context, cctx cli.CommandCont
 	return nil
 }
 
+var resources = map[string][]string{
+	"pod":     {"web-1", "web-2", "worker-1"},
+	"service": {"web"},
+}
+
+// Completions suggests the values of the arguments and of the flags in the
+// shell completion.
+func (c config) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{
+		"namespace":     cli.CompleteValues("production", "staging"),
+		"resource_type": cli.CompleteValues("pod", "service"),
+		"resource_name": c.completeName,
+	}
+}
+
+// completeName suggests the resources of the type and namespace already typed.
+func (c config) completeName(context.Context, cli.CommandContext, string) (cli.Completion, error) {
+	var res cli.Completion
+
+	desc := "in the default namespace"
+
+	if c.Namespace != "" {
+		desc = "in the namespace " + c.Namespace
+	}
+
+	for _, name := range resources[c.RessourceType] {
+		res.Candidates = append(
+			res.Candidates,
+			cli.Candidate{Value: name, Description: desc},
+		)
+	}
+
+	return res, nil
+}
+
 func buildObjectCommand(cmd string, eh cli.EnhancedHelp) cli.Command {
 	return cli.ArgumentCommand{
 		Variable: "resource_type",

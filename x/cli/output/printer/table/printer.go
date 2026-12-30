@@ -33,6 +33,15 @@ func (c columns) Help() string {
 
 type config struct {
 	Columns columns `flag:"columns"`
+
+	// available is not read from Columns, which is replaced once it is parsed.
+	available []string
+}
+
+func (c config) Completions() map[string]cli.CompleteFunc {
+	return map[string]cli.CompleteFunc{
+		"columns": cli.CompleteList(c.available...),
+	}
 }
 
 type tablePrinter[T any] struct {
@@ -116,6 +125,7 @@ func (p *tablePrinter[T]) CommandDefinition() cli.CommandDefinition {
 					available: p.columns,
 					selected:  p.columns,
 				},
+				available: p.columns,
 			},
 		},
 	}

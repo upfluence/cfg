@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"maps"
 	"os"
 
 	"github.com/upfluence/cfg"
@@ -77,7 +78,23 @@ func defaultOptions() *options {
 }
 
 func (o *options) command() Command {
-	cmd := o.wrapCommand(o.cmd)
+	root := o.cmd
+
+	if scmd, ok := root.(SubCommand); ok {
+		// The map is copied to not add the commands of the root to the other
+		// commands it may be shared with.
+		cmds := make(map[string]Command, len(scmd.Commands)+3)
+		maps.Copy(cmds, scmd.Commands)
+
+		if _, ok := cmds[completionCommandName]; !ok {
+			cmds[completionCommandName] = completionCommand(o.name)
+		}
+
+		scmd.Commands = cmds
+		root = scmd
+	}
+
+	cmd := o.wrapCommand(root)
 
 	if scmd, ok := cmd.(SubCommand); ok {
 		if _, ok := scmd.Commands["version"]; !ok {

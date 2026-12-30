@@ -153,6 +153,7 @@ cli-test <buz> `,
 			args: []string{"buz"},
 			opts: []Option{WithCommand(subCmd)},
 			wantErr: `unknown command "buz", available commands:
+completion Generate the shell completion scripts
 foo help foo
 help Print this message
 version Print the app version `,
@@ -162,6 +163,7 @@ version Print the app version `,
 			opts: []Option{WithCommand(subCmd)},
 			wantErr: `usage: cli-test <arg_1>
 Available sub commands:
+completion Generate the shell completion scripts
 foo help foo
 help Print this message
 version Print the app version `,
@@ -173,6 +175,7 @@ version Print the app version `,
 Available sub commands:
 bar usage: [-e, --example] [-o, --other]
 buz enhanced short help
+completion Generate the shell completion scripts
 foo usage: <arg_1>
 help Print this message
 version Print the app version `,
@@ -183,8 +186,7 @@ version Print the app version `,
 			wantErr: `usage: cli-test <arg_1> <arg_2>
 Available sub commands:
 foo help foo
-help Print this message
-version Print the app version `,
+help Print this message `,
 		},
 		{
 			args: []string{"bar", "-h"},

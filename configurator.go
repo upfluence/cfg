@@ -33,6 +33,9 @@ func IgnoreMissingTag(c *configurator) { c.ignoreMissingTag = true }
 
 func HonorRequired(c *configurator) { c.honorRequired = true }
 
+// IgnoreRequired reverts HonorRequired.
+func IgnoreRequired(c *configurator) { c.honorRequired = false }
+
 func WithProviders(ps ...provider.Provider) Option {
 	return func(c *configurator) { c.providers = append(c.providers, ps...) }
 }

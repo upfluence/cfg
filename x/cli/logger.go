@@ -22,6 +22,10 @@ var logLevels = map[string]record.Level{
 	"error":   record.Error,
 }
 
+func (logLevel) CompletionValues() []string {
+	return []string{"debug", "info", "notice", "warning", "error"}
+}
+
 func (ll *logLevel) Parse(v string) error {
 	lvl, ok := logLevels[strings.ToLower(v)]
 

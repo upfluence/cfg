@@ -306,6 +306,84 @@ app := cli.NewApp(
 app.Run(context.Background())
 ```
 
+### Shell completion
+
+The apps built with a `cli.SubCommand` have a `completion` command. It completes the sub commands and the flags in bash and zsh:
+
+```bash
+# In ~/.bashrc
+eval "$(myapp completion bash)"
+
+# In ~/.zshrc, after compinit
+eval "$(myapp completion zsh)"
+```
+
+The other apps expose the same scripts through a hidden command, to not conflict with their own arguments:
+
+```bash
+eval "$(myapp __completion zsh)"
+```
+
+The files and the directories are only suggested for the fields with a `complete` tag, and for the words following `--`:
+
+```go
+type Config struct {
+  Input  string `arg:"input"    complete:"file"`
+  Target string `complete:"dir" flag:"target"`
+}
+```
+
+A configuration suggests the other values by implementing `cli.Completer`. It is populated with the default values of the command, the flags and the arguments already typed:
+
+```go
+type Config struct {
+  Namespace string `flag:"n,namespace"`
+  Name      string `arg:"name"`
+}
+
+func (c Config) Completions() map[string]cli.CompleteFunc {
+  return map[string]cli.CompleteFunc{
+    "namespace": cli.CompleteValues("production", "staging"),
+    "name":      c.completeName,
+  }
+}
+
+func (c Config) completeName(ctx context.Context, _ cli.CommandContext, prefix string) (cli.Completion, error) {
+  names, err := listNames(ctx, c.Namespace, prefix)
+
+  if err != nil {
+    return cli.Completion{}, err
+  }
+
+  var res cli.Completion
+
+  for _, name := range names {
+    res.Candidates = append(res.Candidates, cli.Candidate{Value: name})
+  }
+
+  return res, nil
+}
+```
+
+`cli.CompleteList` suggests the values of a comma separated list. The types with a fixed set of values do not need any function:
+
+```go
+type Level string
+
+// CompletionValues suggests the values of the fields of type Level or []Level.
+func (Level) CompletionValues() []string { return []string{"low", "high"} }
+```
+
+The functions of the embedded and nested structs are used too, so a configuration shared by many commands only defines them once. The words following `--` are completed by the function named `cli.PassthroughArgs`.
+
+No value is suggested when the function fails or takes more than 3 seconds. The errors are displayed when the request is sent by hand:
+
+```bash
+myapp __complete --help=true -- zsh "myapp describe "
+```
+
+The flags are discovered from the `Help` and `Synopsis` of the commands, which are never executed by the completion. The binary has to be installed under the name given to `cli.WithName`.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit issues or pull requests.
